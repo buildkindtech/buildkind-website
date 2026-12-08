@@ -209,7 +209,9 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
   const cur = a.current.totals, prev = a.previous.totals;
   const cmp = a.previous.complete;
   const s = p.search;
-  const sCmp = !!s && s.previous.totals.impressions > 0;
+  // Compare only when search data covers the whole earlier window, not just a few days of it.
+  const searchFirstDay = snap.daily.search.find((d) => d.impressions > 0)?.date;
+  const sCmp = !!s && !!searchFirstDay && searchFirstDay <= s.previous.start;
   const firstDay = snap.data_through.analytics_first_day;
   const noCompare = `Not enough history to compare${firstDay ? ` (tracking began ${fmtDay(firstDay)})` : ""}`;
   const eventTiles = Object.entries(snap.definitions.events);
