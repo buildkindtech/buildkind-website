@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import type { Period, RankChange, Rankings, Snapshot } from "../_lib/types";
+import { HealthSection, SourcesSection } from "./InternalSections";
 
 const BAR = "#b45309"; // amber-700: one series, one color (4.9:1 on white)
 const PERIOD_KEYS = ["7", "28", "90"] as const;
@@ -91,6 +92,7 @@ function Tile({ label, value, prev, compare, note }: { label: string; value: str
 type Bucket = { label: string; title: string; value: number };
 
 function buckets(snap: Snapshot, p: Period, key: PeriodKey): Bucket[] {
+  if (!p.analytics) return [];
   const { start, end } = p.analytics.current;
   const rows = snap.daily.analytics.filter((d) => d.date >= start && d.date <= end);
   if (key !== "90") return rows.map((d) => ({ label: fmtDay(d.date), title: fmtDayLong(d.date), value: d.visits }));
@@ -327,19 +329,26 @@ function RankingsSection({ r }: { r: Rankings }) {
 }
 
 // ---------------------------------------------------------------- page
-export default function ReportView({ snap }: { snap: Snapshot }) {
+/**
+ * internal = Aaron's view from the all-sites overview: adds data sources (what is missing and why) and site health,
+ * and hides empty client-facing sections. A client's own link renders with internal=false, as before.
+ */
+export default function ReportView({ snap, internal = false, backHref }: { snap: Snapshot; internal?: boolean; backHref?: string }) {
   const [key, setKey] = useState<PeriodKey>("28");
-  const p = snap.periods[key];
+  const hasPeriods = PERIOD_KEYS.some((k) => snap.periods[k]);
+  const p: Period = snap.periods[key] ?? { days: Number(key) };
   const a = p.analytics;
-  const cur = a.current.totals, prev = a.previous.totals;
-  const cmp = a.previous.complete;
+  const cur = a?.current.totals, prev = a?.previous.totals;
+  const cmp = !!a?.previous.complete;
   const s = p.search;
+  const range = a ? a.current : s?.current;
+  const prevRange = a ? a.previous : s?.previous;
   // Compare only when search data covers the whole earlier window, not just a few days of it.
   const searchFirstDay = snap.daily.search.find((d) => d.impressions > 0)?.date;
   const sCmp = !!s && !!searchFirstDay && searchFirstDay <= s.previous.start;
   const firstDay = snap.data_through.analytics_first_day;
   const noCompare = `Not enough history to compare${firstDay ? ` (tracking began ${fmtDay(firstDay)})` : ""}`;
-  const eventTiles = Object.entries(snap.definitions.events);
+  const eventTiles = Object.entries(snap.definitions.events ?? {});
   const done = snap.actions.items.filter((x) => x.status.toLowerCase() === "done");
   const next = snap.actions.items.filter((x) => x.status.toLowerCase() !== "done");
   const generated = new Date(snap.generated_at);
@@ -349,16 +358,27 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-4 sm:px-8">
           <Image src="/assets/buildkind-logo.svg" alt="BuildKind Tech" width={440} height={96} className="h-9 w-auto sm:h-11" unoptimized />
-          <span className="text-right text-sm font-semibold uppercase tracking-[0.14em] text-amber-800">Website report</span>
+          <span className="text-right text-sm font-semibold uppercase tracking-[0.14em] text-amber-800">{internal ? "Site detail · internal" : "Website report"}</span>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-5 pb-16 pt-8 sm:px-8 sm:pt-12">
+        {backHref && (
+          <a href={backHref} className="mb-5 inline-flex min-h-[44px] items-center text-lg font-semibold text-amber-800 hover:underline">
+            ← All client websites
+          </a>
+        )}
         <h1 className="text-[34px] font-bold leading-tight tracking-tight text-gray-950 sm:text-5xl">{snap.client.name}</h1>
         <p className="mt-3 text-xl leading-8 text-gray-700">
-          How {snap.client.site} is doing — who visited, how they found you, and what we are working on.
+          {internal
+            ? `${snap.client.site ?? "Website address not known yet"}${snap.client.group ? ` · ${snap.client.group}` : ""} · ${snap.client.tier}${snap.client.ledger_status ? ` · ${snap.client.ledger_status}` : ""}`
+            : `How ${snap.client.site} is doing — who visited, how they found you, and what we are working on.`}
         </p>
 
+        {internal && snap.sources && <SourcesSection sources={snap.sources} notes={snap.notes ?? []} />}
+        {internal && snap.health && <HealthSection h={snap.health} />}
+
+        {hasPeriods && range && prevRange && (<>
         {/* period toggle */}
         <div className="sticky top-0 z-10 -mx-5 mt-8 bg-[#faf7f1]/95 px-5 py-3 backdrop-blur sm:-mx-8 sm:px-8">
           <div role="tablist" aria-label="Time period" className="grid grid-cols-3 gap-2 rounded-2xl border border-gray-200 bg-white p-1.5 shadow-sm sm:inline-grid sm:w-auto">
@@ -375,24 +395,28 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
             ))}
           </div>
           <p className="mt-2 text-base text-gray-600">
-            {fmtRange(a.current.start, a.current.end)}
-            {cmp ? `, compared with the ${key === "7" ? "week" : key === "28" ? "4 weeks" : "3 months"} before (${fmtRange(a.previous.start, a.previous.end)})` : ""}.
+            {fmtRange(range.start, range.end)}
+            {cmp || (!a && sCmp) ? `, compared with the ${key === "7" ? "week" : key === "28" ? "4 weeks" : "3 months"} before (${fmtRange(prevRange.start, prevRange.end)})` : ""}.
           </p>
         </div>
 
         <Section title="The headline numbers">
-          {(!cmp || (s && !sCmp)) && (
+          {((a && !cmp) || (s && !sCmp)) && (
             <p className="-mt-1 mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-base leading-7 text-amber-950">
-              {!cmp ? `${noCompare}, so ${s && !sCmp ? "these" : "the website"} numbers are shown without a before-and-after.` : "Google search numbers don’t go back far enough to compare yet."}
+              {a && !cmp ? `${noCompare}, so ${s && !sCmp ? "these" : "the website"} numbers are shown without a before-and-after.` : "Google search numbers don’t go back far enough to compare yet."}
             </p>
           )}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            <Tile label="Website visits" value={cur.visits} prev={prev.visits} compare={cmp} />
-            <Tile label="People who visited" value={cur.people} prev={prev.people} compare={cmp} />
-            <Tile label="Visits from Google search" value={cur.visits_from_search} prev={prev.visits_from_search} compare={cmp} />
-            {eventTiles.map(([ev, label]) => (
-              <Tile key={ev} label={label} value={cur.events[ev] ?? 0} prev={prev.events[ev] ?? 0} compare={cmp} />
-            ))}
+            {a && cur && prev && (
+              <>
+                <Tile label="Website visits" value={cur.visits} prev={prev.visits} compare={cmp} />
+                <Tile label="People who visited" value={cur.people} prev={prev.people} compare={cmp} />
+                <Tile label="Visits from Google search" value={cur.visits_from_search} prev={prev.visits_from_search} compare={cmp} />
+                {eventTiles.map(([ev, label]) => (
+                  <Tile key={ev} label={label} value={cur.events[ev] ?? 0} prev={prev.events[ev] ?? 0} compare={cmp} />
+                ))}
+              </>
+            )}
             {s && (
               <>
                 <Tile label="Times you showed up on Google" value={s.current.totals.impressions} prev={s.previous.totals.impressions} compare={sCmp} />
@@ -407,17 +431,21 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
           )}
         </Section>
 
-        <Section title="Visits to your website" intro={key === "90" ? "Each bar is one week. Tap a bar to see its number." : "Each bar is one day. Tap a bar to see its number."}>
-          <Card>
-            <VisitsChart data={buckets(snap, p, key)} unit={key === "90" ? "week" : "day"} />
-          </Card>
-        </Section>
+        {a && cur && (
+          <>
+            <Section title="Visits to your website" intro={key === "90" ? "Each bar is one week. Tap a bar to see its number." : "Each bar is one day. Tap a bar to see its number."}>
+              <Card>
+                <VisitsChart data={buckets(snap, p, key)} unit={key === "90" ? "week" : "day"} />
+              </Card>
+            </Section>
 
-        <Section title="Where your visitors came from" intro="How people got to your website during this period.">
-          <Card>
-            <SourceBars channels={cur.channels} total={cur.visits} />
-          </Card>
-        </Section>
+            <Section title="Where your visitors came from" intro="How people got to your website during this period.">
+              <Card>
+                <SourceBars channels={cur.channels} total={cur.visits} />
+              </Card>
+            </Section>
+          </>
+        )}
 
         {s && (
           <Section
@@ -462,8 +490,11 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
           </Section>
         )}
 
+        </>)}
+
         {snap.rankings && snap.rankings.keywords.length > 0 && <RankingsSection r={snap.rankings} />}
 
+        {a && (
         <Section title="Your most-viewed pages" intro="The pages people looked at most on your website.">
           <Card className="!p-0 overflow-hidden">
             <ol>
@@ -482,7 +513,9 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
             </ol>
           </Card>
         </Section>
+        )}
 
+        {!(internal && snap.actions.items.length === 0) && (
         <Section title="What we did, and what’s next">
           {snap.actions.items.length === 0 ? (
             <Card>
@@ -528,11 +561,12 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
             <p className="mt-3 text-base text-gray-600">List last reviewed {fmtDay(snap.actions.updated)}.</p>
           )}
         </Section>
+        )}
 
         <footer className="mt-12 rounded-2xl border border-gray-200 bg-white p-5 text-base leading-7 text-gray-700 sm:p-7">
           <p>
-            <span className="font-semibold text-gray-950">How fresh is this?</span> Website numbers run through{" "}
-            {fmtDayLong(snap.data_through.analytics)}.
+            <span className="font-semibold text-gray-950">How fresh is this?</span>{" "}
+            {snap.data_through.analytics && <>Website numbers run through {fmtDayLong(snap.data_through.analytics)}.</>}
             {snap.data_through.search && <> Google search numbers run through {fmtDayLong(snap.data_through.search)} — Google shares them 2 to 3 days late.</>}{" "}
             This page was last updated{" "}
             {generated.toLocaleString("en-US", { timeZone: snap.timezone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { get } from "@vercel/blob";
 import { unstable_cache } from "next/cache";
-import type { Snapshot } from "./types";
+import type { Overview, Snapshot } from "./types";
 
 /**
  * Report links: /r/<token>.
@@ -15,6 +15,8 @@ import type { Snapshot } from "./types";
  *   reports/<slug>.json  snapshot written by mission-control/jobs/client-reports/collect.py --upload
  * Links are managed with mission-control/jobs/client-reports/links.py (create / list / revoke).
  *
+ *   reports/all-sites.json  Aaron-only overview (one row per site). A link whose slug is "all-sites"
+ *                           opens it, and also opens every site's detail at /r/<token>/s/<slug>.
  * Dev fallback (only when REPORTS_DATA_DIR is set AND the store is unreachable): tokens from
  * REPORT_TOKENS (`token:slug,...`) and snapshots from <REPORTS_DATA_DIR>/<slug>.json.
  * Unknown, malformed or revoked tokens -> null -> 404. Blob URLs never reach the client.
@@ -50,6 +52,13 @@ const cachedSnapshot = unstable_cache(
   ["reports-snapshot"],
   { revalidate: 300 },
 );
+
+/** Link slug that opens Aaron's all-sites overview instead of a single client's report. */
+export const OVERVIEW_SLUG = "all-sites";
+
+const cachedOverview = unstable_cache(() => readBlobJson<Overview>("reports/all-sites.json"), ["reports-overview"], {
+  revalidate: 300,
+});
 
 function devFallbackEnabled(): boolean {
   return Boolean(process.env.REPORTS_DATA_DIR);
@@ -96,4 +105,15 @@ export async function loadSnapshot(slug: string): Promise<Snapshot | null> {
     data = devFallbackEnabled() ? await devSnapshot(slug) : null;
   }
   return data && data.schema === 1 && data.client?.slug === slug ? data : null;
+}
+
+export async function loadOverview(): Promise<Overview | null> {
+  let data: Overview | null;
+  try {
+    data = await cachedOverview();
+  } catch (err) {
+    console.error("[reports] overview store unavailable:", (err as Error).message);
+    data = devFallbackEnabled() ? ((await devSnapshot(OVERVIEW_SLUG)) as unknown as Overview | null) : null;
+  }
+  return data && data.schema === 1 && data.kind === "all-sites" ? data : null;
 }
