@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 
+// Private client report pages (/r/<token>) are intentionally never listed here.
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
     {

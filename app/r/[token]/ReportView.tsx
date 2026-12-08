@@ -1,0 +1,420 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
+import type { Period, Snapshot } from "../_lib/types";
+
+const BAR = "#b45309"; // amber-700: one series, one color (4.9:1 on white)
+const PERIOD_KEYS = ["7", "28", "90"] as const;
+type PeriodKey = (typeof PERIOD_KEYS)[number];
+const PERIOD_LABEL: Record<PeriodKey, string> = { "7": "7 days", "28": "4 weeks", "90": "3 months" };
+
+const CHANNEL_NAMES: Record<string, string> = {
+  "Organic Search": "Google and other search engines",
+  Direct: "Typed the address or used a saved link",
+  Referral: "Links on other websites",
+  "Organic Social": "Social media",
+  "AI Assistant": "AI assistants like ChatGPT",
+  "Paid Search": "Search ads",
+  "Paid Social": "Social media ads",
+  Email: "Email",
+  Unassigned: "Source unknown",
+};
+
+// ---------------------------------------------------------------- formatting
+const day = (iso: string) => new Date(`${iso}T12:00:00`);
+const fmtDay = (iso: string) => day(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const fmtDayLong = (iso: string) =>
+  day(iso).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+const fmtRange = (a: string, b: string) => `${fmtDay(a)} – ${fmtDay(b)}`;
+const n = (v: number) => v.toLocaleString("en-US");
+
+type Tone = "up" | "down" | "flat" | "none";
+
+/** Same wording rules as the weekly email (martyandpats-report.py delta()). */
+function change(cur: number, prev: number): { text: string; tone: Tone } {
+  if (cur === prev) return { text: "no change", tone: "flat" };
+  if (Math.max(cur, prev) < 10) return cur > prev ? { text: `up ${cur - prev}`, tone: "up" } : { text: `down ${prev - cur}`, tone: "down" };
+  if (prev === 0) return { text: "new", tone: "none" };
+  // From a tiny base a percentage reads oddly ("up 1900%"); say it plainly instead.
+  if (prev < 10) return cur > prev ? { text: `up from ${prev}`, tone: "up" } : { text: `down from ${prev}`, tone: "down" };
+  const p = Math.round(((cur - prev) / prev) * 100);
+  if (p === 0) return { text: "no change", tone: "flat" };
+  return p > 0 ? { text: `up ${p}%`, tone: "up" } : { text: `down ${-p}%`, tone: "down" };
+}
+
+function pageName(pathOrUrl: string) {
+  const p = pathOrUrl.replace(/^https?:\/\/[^/]+/, "") || "/";
+  if (p === "/") return "Home page";
+  if (p === "/join") return "Email list sign-up page";
+  const words = p.replace(/^\/|\/$/g, "").split(/[/-]/).filter(Boolean).join(" ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+const pagePath = (pathOrUrl: string) => pathOrUrl.replace(/^https?:\/\/[^/]+/, "") || "/";
+
+// ---------------------------------------------------------------- pieces
+function Section({ title, intro, children }: { title: string; intro?: string; children: React.ReactNode }) {
+  return (
+    <section className="mt-10 sm:mt-12">
+      <h2 className="text-2xl font-bold tracking-tight text-gray-950 sm:text-[28px]">{title}</h2>
+      {intro && <p className="mt-2 max-w-3xl text-lg leading-8 text-gray-600">{intro}</p>}
+      <div className="mt-5">{children}</div>
+    </section>
+  );
+}
+
+function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return <div className={`rounded-2xl border border-gray-200 bg-white p-5 shadow-sm sm:p-7 ${className}`}>{children}</div>;
+}
+
+function Tile({ label, value, prev, compare, note }: { label: string; value: string | number; prev?: number; compare: boolean; note?: string }) {
+  const cur = typeof value === "number" ? value : NaN;
+  const c = compare && prev !== undefined && !Number.isNaN(cur) ? change(cur, prev) : null;
+  const color = c?.tone === "up" ? "text-emerald-800" : c?.tone === "down" ? "text-red-800" : "text-gray-600";
+  const arrow = c?.tone === "up" ? "▲ " : c?.tone === "down" ? "▼ " : "";
+  return (
+    <div className="rounded-2xl border border-gray-200 border-t-4 border-t-amber-600 bg-white p-4 shadow-sm sm:p-5">
+      <div className="text-[34px] font-bold sm:text-[40px] leading-none tracking-tight text-gray-950">{typeof value === "number" ? n(value) : value}</div>
+      <div className="mt-3 text-[17px] font-semibold leading-snug text-gray-900 sm:text-lg">{label}</div>
+      {c ? (
+        <div className={`mt-1 text-base ${color}`}>
+          {arrow}
+          {c.text} <span className="text-gray-600">(before: {n(prev!)})</span>
+        </div>
+      ) : (
+        note && <div className="mt-1 text-base text-gray-600">{note}</div>
+      )}
+    </div>
+  );
+}
+
+type Bucket = { label: string; title: string; value: number };
+
+function buckets(snap: Snapshot, p: Period, key: PeriodKey): Bucket[] {
+  const { start, end } = p.analytics.current;
+  const rows = snap.daily.analytics.filter((d) => d.date >= start && d.date <= end);
+  if (key !== "90") return rows.map((d) => ({ label: fmtDay(d.date), title: fmtDayLong(d.date), value: d.visits }));
+  // 3 months: weekly totals, counted back from the last day so the newest week is a full 7 days.
+  const out: Bucket[] = [];
+  for (let i = rows.length; i > 0; i -= 7) {
+    const chunk = rows.slice(Math.max(0, i - 7), i);
+    const a = chunk[0].date, b = chunk[chunk.length - 1].date;
+    out.unshift({
+      label: fmtDay(a),
+      title: `${fmtRange(a, b)}${chunk.length < 7 ? ` (${chunk.length} days)` : ""}`,
+      value: chunk.reduce((s, d) => s + d.visits, 0),
+    });
+  }
+  return out;
+}
+
+function VisitsChart({ data, unit }: { data: Bucket[]; unit: string }) {
+  const [active, setActive] = useState<number | null>(null);
+  // Draw at the real container width so text stays a readable 14px on phones.
+  const box = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(720);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.round(e.contentRect.width))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const H = W < 500 ? 220 : 260, pl = 36, pr = 22, pb = 34, pt = 16;
+  const max = Math.max(10, ...data.map((d) => d.value));
+  const step = max <= 20 ? 5 : max <= 50 ? 10 : max <= 100 ? 25 : max <= 250 ? 50 : 100;
+  const top = Math.ceil(max / step) * step;
+  const y = (v: number) => pt + (H - pt - pb) * (1 - v / top);
+  const gw = (W - pl - pr) / data.length;
+  const bw = Math.max(3, Math.min(36, gw - 3));
+  const every = Math.ceil(data.length / Math.max(2, Math.floor((W - pl - pr) / 70)));
+  const shown = active ?? data.length - 1;
+  return (
+    <div ref={box}>
+      <p className="mb-3 min-h-[28px] text-lg text-gray-800" aria-live="polite">
+        <span className="font-semibold">{data[shown]?.title}:</span> {n(data[shown]?.value ?? 0)} visits
+        {active === null && <span className="text-gray-600"> (most recent {unit})</span>}
+      </p>
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="block" role="img" aria-label={`Website visits per ${unit}`} onMouseLeave={() => setActive(null)}>
+        {[0, top / 2, top].map((t) => (
+          <g key={t}>
+            <line x1={pl} x2={W - pr} y1={y(t)} y2={y(t)} stroke="#e5e7eb" strokeWidth={1} />
+            <text x={pl - 8} y={y(t) + 5} fontSize={14} fill="#6b7280" textAnchor="end">{t}</text>
+          </g>
+        ))}
+        {data.map((d, i) => {
+          const x = pl + i * gw + (gw - bw) / 2;
+          const h = Math.max(0, y(0) - y(d.value));
+          const r = Math.min(4, bw / 2, h);
+          return (
+            <g key={d.title} onMouseEnter={() => setActive(i)} onClick={() => setActive(i)} style={{ cursor: "pointer" }}>
+              <rect x={pl + i * gw} y={pt} width={gw} height={H - pt - pb} fill="transparent" />
+              {h > 0 && (
+                <path
+                  d={`M${x},${y(0)} V${y(d.value) + r} Q${x},${y(d.value)} ${x + r},${y(d.value)} H${x + bw - r} Q${x + bw},${y(d.value)} ${x + bw},${y(d.value) + r} V${y(0)} Z`}
+                  fill={BAR}
+                  opacity={shown === i ? 1 : 0.6}
+                />
+              )}
+              <title>{`${d.title}: ${d.value} visits`}</title>
+              {(i % every === (data.length - 1) % every) && (
+                <text x={pl + i * gw + gw / 2} y={H - 10} fontSize={14} fill="#6b7280" textAnchor="middle">{d.label}</text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+      <details className="mt-3 text-base text-gray-700">
+        <summary className="cursor-pointer font-semibold text-amber-800">Show these numbers as a list</summary>
+        <ul className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
+          {data.map((d) => (
+            <li key={d.title} className="flex justify-between border-b border-gray-100 py-1">
+              <span>{d.title}</span>
+              <span className="font-semibold tabular-nums">{d.value}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+function SourceBars({ channels, total }: { channels: Record<string, number>; total: number }) {
+  const rows = Object.entries(channels).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...rows.map((r) => r[1]));
+  return (
+    <ul className="space-y-4">
+      {rows.map(([ch, v]) => (
+        <li key={ch}>
+          <div className="flex items-baseline justify-between gap-4 text-lg">
+            <span className="text-gray-900">{CHANNEL_NAMES[ch] ?? ch}</span>
+            <span className="shrink-0 font-semibold tabular-nums text-gray-950">
+              {n(v)} <span className="font-normal text-gray-600">({total ? Math.round((v / total) * 100) : 0}%)</span>
+            </span>
+          </div>
+          <div className="mt-1.5 h-3 rounded-full bg-gray-100">
+            <div className="h-3 rounded-full" style={{ width: `${(v / max) * 100}%`, background: BAR }} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// ---------------------------------------------------------------- page
+export default function ReportView({ snap }: { snap: Snapshot }) {
+  const [key, setKey] = useState<PeriodKey>("28");
+  const p = snap.periods[key];
+  const a = p.analytics;
+  const cur = a.current.totals, prev = a.previous.totals;
+  const cmp = a.previous.complete;
+  const s = p.search;
+  const sCmp = !!s && s.previous.totals.impressions > 0;
+  const firstDay = snap.data_through.analytics_first_day;
+  const noCompare = `Not enough history to compare${firstDay ? ` (tracking began ${fmtDay(firstDay)})` : ""}`;
+  const eventTiles = Object.entries(snap.definitions.events);
+  const done = snap.actions.items.filter((x) => x.status.toLowerCase() === "done");
+  const next = snap.actions.items.filter((x) => x.status.toLowerCase() !== "done");
+  const generated = new Date(snap.generated_at);
+
+  return (
+    <div className="min-h-screen bg-[#faf7f1] text-gray-900">
+      <header className="border-b border-gray-200 bg-white">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-4 sm:px-8">
+          <Image src="/assets/buildkind-logo.svg" alt="BuildKind Tech" width={440} height={96} className="h-9 w-auto sm:h-11" unoptimized />
+          <span className="text-right text-sm font-semibold uppercase tracking-[0.14em] text-amber-800">Website report</span>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-5 pb-16 pt-8 sm:px-8 sm:pt-12">
+        <h1 className="text-[34px] font-bold leading-tight tracking-tight text-gray-950 sm:text-5xl">{snap.client.name}</h1>
+        <p className="mt-3 text-xl leading-8 text-gray-700">
+          How {snap.client.site} is doing — who visited, how they found you, and what we are working on.
+        </p>
+
+        {/* period toggle */}
+        <div className="sticky top-0 z-10 -mx-5 mt-8 bg-[#faf7f1]/95 px-5 py-3 backdrop-blur sm:-mx-8 sm:px-8">
+          <div role="tablist" aria-label="Time period" className="grid grid-cols-3 gap-2 rounded-2xl border border-gray-200 bg-white p-1.5 shadow-sm sm:inline-grid sm:w-auto">
+            {PERIOD_KEYS.map((k) => (
+              <button
+                key={k}
+                role="tab"
+                aria-selected={k === key}
+                onClick={() => setKey(k)}
+                className={`min-h-[52px] rounded-xl px-3 text-lg font-semibold transition sm:px-6 ${k === key ? "bg-gray-950 text-white" : "text-gray-700 hover:bg-gray-100"}`}
+              >
+                {PERIOD_LABEL[k]}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-base text-gray-600">
+            {fmtRange(a.current.start, a.current.end)}
+            {cmp ? `, compared with the ${key === "7" ? "week" : key === "28" ? "4 weeks" : "3 months"} before (${fmtRange(a.previous.start, a.previous.end)})` : ""}.
+          </p>
+        </div>
+
+        <Section title="The headline numbers">
+          {(!cmp || (s && !sCmp)) && (
+            <p className="-mt-1 mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-base leading-7 text-amber-950">
+              {!cmp ? `${noCompare}, so ${s && !sCmp ? "these" : "the website"} numbers are shown without a before-and-after.` : "Google search numbers don’t go back far enough to compare yet."}
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <Tile label="Website visits" value={cur.visits} prev={prev.visits} compare={cmp} />
+            <Tile label="People who visited" value={cur.people} prev={prev.people} compare={cmp} />
+            <Tile label="Visits from Google search" value={cur.visits_from_search} prev={prev.visits_from_search} compare={cmp} />
+            {eventTiles.map(([ev, label]) => (
+              <Tile key={ev} label={label} value={cur.events[ev] ?? 0} prev={prev.events[ev] ?? 0} compare={cmp} />
+            ))}
+            {s && (
+              <>
+                <Tile label="Times you showed up on Google" value={s.current.totals.impressions} prev={s.previous.totals.impressions} compare={sCmp} />
+                <Tile label="Clicks from Google to your site" value={s.current.totals.clicks} prev={s.previous.totals.clicks} compare={sCmp} />
+              </>
+            )}
+          </div>
+          {s && (
+            <p className="mt-4 text-base leading-7 text-gray-600">
+              Google numbers cover {fmtRange(s.current.start, s.current.end)}, because Google shares them a few days late.
+            </p>
+          )}
+        </Section>
+
+        <Section title="Visits to your website" intro={key === "90" ? "Each bar is one week. Tap a bar to see its number." : "Each bar is one day. Tap a bar to see its number."}>
+          <Card>
+            <VisitsChart data={buckets(snap, p, key)} unit={key === "90" ? "week" : "day"} />
+          </Card>
+        </Section>
+
+        <Section title="Where your visitors came from" intro="How people got to your website during this period.">
+          <Card>
+            <SourceBars channels={cur.channels} total={cur.visits} />
+          </Card>
+        </Section>
+
+        {s && (
+          <Section
+            title="What people searched on Google"
+            intro="Searches where your website showed up. “Spot on Google” is your average place in the results — 1 is the very top, and 1 to 10 is usually the first page."
+          >
+            <Card className="!p-0 overflow-hidden">
+              {s.top_queries.length === 0 ? (
+                <p className="p-6 text-lg text-gray-600">No searches yet for this period.</p>
+              ) : (
+                <table className="w-full text-left text-lg">
+                  <thead className="bg-gray-50 text-base text-gray-600">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold sm:px-6">Search</th>
+                      <th className="px-2 py-3 text-right font-semibold">Clicks</th>
+                      <th className="hidden px-2 py-3 text-right font-semibold sm:table-cell">Times shown</th>
+                      <th className="px-4 py-3 text-right font-semibold sm:px-6">Spot on Google</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {s.top_queries.map((q) => (
+                      <tr key={q.query} className="border-t border-gray-100">
+                        <td className="px-4 py-3 text-gray-950 sm:px-6">
+                          “{q.query}”<div className="text-base text-gray-600 sm:hidden">shown {n(q.impressions)} times</div>
+                        </td>
+                        <td className="px-2 py-3 text-right font-semibold tabular-nums">{n(q.clicks)}</td>
+                        <td className="hidden px-2 py-3 text-right tabular-nums sm:table-cell">{n(q.impressions)}</td>
+                        <td className="px-4 py-3 text-right tabular-nums sm:px-6">{Math.round(q.avg_position)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+            {s.current.totals.avg_position !== null && (
+              <p className="mt-4 text-base leading-7 text-gray-600">
+                Across all searches, your average spot was {s.current.totals.avg_position}
+                {sCmp && s.previous.totals.avg_position !== null ? ` (before: ${s.previous.totals.avg_position})` : ""}. This
+                average moves when you start showing up for new, harder searches, so the list above tells the clearer story.
+              </p>
+            )}
+          </Section>
+        )}
+
+        <Section title="Your most-viewed pages" intro="The pages people looked at most on your website.">
+          <Card className="!p-0 overflow-hidden">
+            <ol>
+              {a.top_pages.map((pg, i) => (
+                <li key={pg.path} className="flex items-center gap-4 border-t border-gray-100 px-4 py-3 first:border-t-0 sm:px-6">
+                  <span className="w-7 shrink-0 text-lg font-semibold text-gray-500">{i + 1}.</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-lg text-gray-950">{pageName(pg.path)}</span>
+                    <span className="block truncate text-base text-gray-600">{snap.client.site}{pagePath(pg.path)}</span>
+                  </span>
+                  <span className="shrink-0 text-right text-lg font-semibold tabular-nums">
+                    {n(pg.views)} <span className="block text-base font-normal text-gray-600">views</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </Card>
+        </Section>
+
+        <Section title="What we did, and what’s next">
+          {snap.actions.items.length === 0 ? (
+            <Card>
+              <p className="text-lg text-gray-700">We are updating this list. Your next weekly email will have the latest.</p>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <Card>
+                <h3 className="text-xl font-bold text-gray-950">Done</h3>
+                {done.length ? (
+                  <ul className="mt-3 space-y-3">
+                    {done.map((x) => (
+                      <li key={x.item} className="flex gap-3 text-lg leading-7">
+                        <span aria-hidden className="mt-0.5 text-emerald-700">✓</span>
+                        <span>{x.item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-3 text-lg text-gray-600">Nothing marked done yet in this list.</p>
+                )}
+              </Card>
+              <Card>
+                <h3 className="text-xl font-bold text-gray-950">Coming up</h3>
+                <ul className="mt-3 space-y-4">
+                  {next.map((x) => (
+                    <li key={x.item} className="text-lg leading-7">
+                      <span
+                        className={`mr-2 inline-block rounded-full px-2.5 py-0.5 text-sm font-semibold ${
+                          x.status.toLowerCase().includes("ok") ? "bg-amber-100 text-amber-900" : "bg-gray-100 text-gray-800"
+                        }`}
+                      >
+                        {x.status}
+                      </span>
+                      {x.item}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            </div>
+          )}
+          {snap.actions.updated && snap.actions.items.length > 0 && (
+            <p className="mt-3 text-base text-gray-600">List last reviewed {fmtDay(snap.actions.updated)}.</p>
+          )}
+        </Section>
+
+        <footer className="mt-12 rounded-2xl border border-gray-200 bg-white p-5 text-base leading-7 text-gray-700 sm:p-7">
+          <p>
+            <span className="font-semibold text-gray-950">How fresh is this?</span> Website numbers run through{" "}
+            {fmtDayLong(snap.data_through.analytics)}.
+            {snap.data_through.search && <> Google search numbers run through {fmtDayLong(snap.data_through.search)} — Google shares them 2 to 3 days late.</>}{" "}
+            This page was last updated{" "}
+            {generated.toLocaleString("en-US", { timeZone: snap.timezone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.
+          </p>
+          <p className="mt-2">
+            Numbers come from Google Analytics and Google Search Console. Small numbers can swing a lot from one period to the next, so look at the
+            longer views for the bigger picture. Questions? Just reply to your weekly report email.
+          </p>
+          <p className="mt-4 text-sm text-gray-500">Prepared by BuildKind Tech · Private link — please don’t share it publicly.</p>
+        </footer>
+      </main>
+    </div>
+  );
+}
