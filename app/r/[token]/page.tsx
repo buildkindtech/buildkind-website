@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 type Props = { params: Promise<{ token: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const slug = slugForToken((await params).token);
+  const slug = await slugForToken((await params).token);
   const snap = slug ? await loadSnapshot(slug) : null;
   return {
     title: snap ? `${snap.client.name} — Website report | BuildKind Tech` : "Report not found | BuildKind Tech",
@@ -22,7 +22,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function ReportPage({ params }: Props) {
-  const slug = slugForToken((await params).token);
+  const slug = await slugForToken((await params).token);
   if (!slug) notFound();
   const snap = await loadSnapshot(slug);
   if (!snap) notFound();

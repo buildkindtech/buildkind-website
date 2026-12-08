@@ -1,46 +1,99 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { get } from "@vercel/blob";
+import { unstable_cache } from "next/cache";
 import type { Snapshot } from "./types";
 
 /**
- * Token -> client slug for /r/<token> report links.
+ * Report links: /r/<token>.
  *
- * Tokens are NOT committed (this repo is public). They come from the server-only env var
- * REPORT_TOKENS, formatted as comma-separated `token:slug` pairs, e.g.
- *   REPORT_TOKENS="mp-2f9c...:martyandpats"
- * Put it in .env.local for dev (gitignored). Unknown or missing tokens -> 404.
- */
-function tokenMap(): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const pair of (process.env.REPORT_TOKENS ?? "").split(",")) {
-    const [token, slug] = pair.trim().split(":");
-    // Tokens must be long and random; slugs are plain names so they can't escape the data dir.
-    if (token && slug && token.length >= 20 && /^[a-z0-9-]+$/.test(slug)) map.set(token, slug);
-  }
-  return map;
-}
-
-export function slugForToken(token: string): string | null {
-  return tokenMap().get(token) ?? null;
-}
-
-/**
- * Loads the snapshot JSON for a client.
+ * Source of truth is the private Vercel Blob store (bk-client-reports), read server-side with
+ * REPORTS_READ_WRITE_TOKEN:
+ *   reports/links.json   [{hash: sha256(token) hex, slug, created, revoked, label}]  (no raw tokens)
+ *   reports/<slug>.json  snapshot written by mission-control/jobs/client-reports/collect.py --upload
+ * Links are managed with mission-control/jobs/client-reports/links.py (create / list / revoke).
  *
- * Dev: reads <REPORTS_DATA_DIR>/<slug>.json (written by mission-control/jobs/client-reports/collect.py).
- * TODO(prod storage): production cannot read the Mac's filesystem. Before deploying, pick where
- * snapshots live (e.g. Vercel Blob, a DB row, or a private bucket the collector uploads to) and
- * replace this function. Until then, prod returns null -> 404.
+ * Dev fallback (only when REPORTS_DATA_DIR is set AND the store is unreachable): tokens from
+ * REPORT_TOKENS (`token:slug,...`) and snapshots from <REPORTS_DATA_DIR>/<slug>.json.
+ * Unknown, malformed or revoked tokens -> null -> 404. Blob URLs never reach the client.
  */
-export async function loadSnapshot(slug: string): Promise<Snapshot | null> {
-  const dir = process.env.REPORTS_DATA_DIR;
-  if (!dir) return null;
+
+const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/; // must match links.py
+const SLUG_RE = /^[a-z0-9-]+$/;
+
+type Link = { hash: string; slug: string; created: string; revoked: boolean; label?: string };
+
+class StoreUnavailable extends Error {}
+
+async function readBlobJson<T>(pathname: string): Promise<T | null> {
+  const token = process.env.REPORTS_READ_WRITE_TOKEN;
+  if (!token) throw new StoreUnavailable("REPORTS_READ_WRITE_TOKEN is not set");
+  let res;
   try {
-    const data = JSON.parse(await readFile(path.join(dir, `${slug}.json`), "utf8")) as Snapshot;
-    return data.schema === 1 && data.client?.slug === slug ? data : null;
+    res = await get(pathname, { access: "private", token });
   } catch (err) {
-    console.error(`[reports] could not load snapshot for ${slug}:`, (err as Error).message);
+    throw new StoreUnavailable((err as Error).message);
+  }
+  if (!res) return null; // not found
+  if (res.statusCode !== 200) throw new StoreUnavailable(`unexpected status ${res.statusCode}`);
+  return JSON.parse(await new Response(res.stream).text()) as T;
+}
+
+// Short server-side caches. Errors are not cached, so a store outage retries on the next request.
+const cachedLinks = unstable_cache(() => readBlobJson<Link[]>("reports/links.json"), ["reports-links"], {
+  revalidate: 60,
+});
+const cachedSnapshot = unstable_cache(
+  (slug: string) => readBlobJson<Snapshot>(`reports/${slug}.json`),
+  ["reports-snapshot"],
+  { revalidate: 300 },
+);
+
+function devFallbackEnabled(): boolean {
+  return Boolean(process.env.REPORTS_DATA_DIR);
+}
+
+function devSlugForToken(token: string): string | null {
+  for (const pair of (process.env.REPORT_TOKENS ?? "").split(",")) {
+    const [t, slug] = pair.trim().split(":");
+    if (t && t === token && slug && SLUG_RE.test(slug)) return slug;
+  }
+  return null;
+}
+
+async function devSnapshot(slug: string): Promise<Snapshot | null> {
+  try {
+    const file = path.join(process.env.REPORTS_DATA_DIR as string, `${slug}.json`);
+    return JSON.parse(await readFile(file, "utf8")) as Snapshot;
+  } catch (err) {
+    console.error(`[reports] dev fallback could not read ${slug}:`, (err as Error).message);
     return null;
   }
+}
+
+export async function slugForToken(token: string): Promise<string | null> {
+  if (!TOKEN_RE.test(token)) return null;
+  const hash = createHash("sha256").update(token).digest("hex");
+  try {
+    const links = (await cachedLinks()) ?? [];
+    const link = links.find((l) => l.hash === hash && !l.revoked);
+    return link && SLUG_RE.test(link.slug) ? link.slug : null;
+  } catch (err) {
+    console.error("[reports] link registry unavailable:", (err as Error).message);
+    return devFallbackEnabled() ? devSlugForToken(token) : null;
+  }
+}
+
+export async function loadSnapshot(slug: string): Promise<Snapshot | null> {
+  if (!SLUG_RE.test(slug)) return null;
+  let data: Snapshot | null;
+  try {
+    data = await cachedSnapshot(slug);
+  } catch (err) {
+    console.error(`[reports] snapshot store unavailable for ${slug}:`, (err as Error).message);
+    data = devFallbackEnabled() ? await devSnapshot(slug) : null;
+  }
+  return data && data.schema === 1 && data.client?.slug === slug ? data : null;
 }
