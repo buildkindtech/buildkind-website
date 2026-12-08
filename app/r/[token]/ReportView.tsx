@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import type { Period, Snapshot } from "../_lib/types";
+import type { Period, RankChange, Rankings, Snapshot } from "../_lib/types";
 
 const BAR = "#b45309"; // amber-700: one series, one color (4.9:1 on white)
 const PERIOD_KEYS = ["7", "28", "90"] as const;
@@ -201,6 +201,131 @@ function SourceBars({ channels, total }: { channels: Record<string, number>; tot
   );
 }
 
+// ---------------------------------------------------------------- Google rankings (weekly check)
+function RankCell({ rank, checked, delta, miss }: { rank: number | null; checked: boolean; delta: RankChange; miss: string }) {
+  if (!checked) return <span className="text-gray-500" title="Not checked this time">—</span>;
+  const move =
+    typeof delta === "number" && delta !== 0 ? (
+      <span className={`ml-1.5 whitespace-nowrap text-base font-semibold ${delta > 0 ? "text-emerald-800" : "text-red-800"}`}>
+        {delta > 0 ? `▲ ${delta}` : `▼ ${-delta}`}
+        <span className="sr-only">{delta > 0 ? " places up" : " places down"}</span>
+      </span>
+    ) : delta === "new" ? (
+      <span className="ml-1.5 whitespace-nowrap text-base font-semibold text-emerald-800">▲ new</span>
+    ) : null;
+  if (rank === null)
+    return (
+      <span className="text-base leading-6 text-gray-600">
+        {miss}
+        {delta === "lost" && <span className="block font-semibold text-red-800">▼ was listed before</span>}
+      </span>
+    );
+  return (
+    <span className="whitespace-nowrap">
+      <span className="text-lg font-bold tabular-nums text-gray-950">#{rank}</span>
+      {move}
+    </span>
+  );
+}
+
+const RANK_COLS = [
+  { key: "google", label: "Google", short: "Google", miss: "Not in top 10" },
+  { key: "map_pack", label: "Map box on Google", short: "Map box", miss: "Not shown" },
+  { key: "maps", label: "Google Maps", short: "Google Maps", miss: "Not in top 20" },
+] as const;
+
+function RankingsSection({ r }: { r: Rankings }) {
+  const city = (r.location ?? "").split(",")[0];
+  const sc = r.search_console;
+  const seen = sc ? sc.tracked.filter((t) => t.impressions > 0).length : 0;
+  const cell = (k: Rankings["keywords"][number], c: (typeof RANK_COLS)[number]) => (
+    <RankCell rank={k[c.key]} checked={k[`${c.key}_checked`]} delta={k[`${c.key}_change`]} miss={c.miss} />
+  );
+  return (
+    <Section
+      title="Google rankings"
+      intro={`Where your business shows up when someone${city ? ` in ${city}` : ""} searches these words on Google. #1 is the very top. “Map box” is the small map with 3 businesses near the top of Google.`}
+    >
+      <p className="-mt-1 mb-4 text-base text-gray-600">
+        Checked {fmtDayLong(r.checked)}
+        {r.previous_checked ? `. Arrows show the change since ${fmtDay(r.previous_checked)}.` : ". Arrows will show changes after next week’s check."}
+      </p>
+      <Card className="!p-0 overflow-hidden">
+        {/* wide screens: one table */}
+        <table className="hidden w-full text-left text-lg md:table">
+          <thead className="bg-gray-50 text-base text-gray-600">
+            <tr>
+              <th className="px-6 py-3 font-semibold">Search</th>
+              {RANK_COLS.map((c) => (
+                <th key={c.key} className="px-4 py-3 font-semibold">{c.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {r.keywords.map((k) => (
+              <tr key={k.keyword} className="border-t border-gray-100 align-top">
+                <td className="px-6 py-3 text-gray-950">“{k.keyword}”</td>
+                {RANK_COLS.map((c) => (
+                  <td key={c.key} className="px-4 py-3">{cell(k, c)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {/* phones: one block per search */}
+        <ul className="md:hidden">
+          {r.keywords.map((k) => (
+            <li key={k.keyword} className="border-t border-gray-100 px-4 py-4 first:border-t-0">
+              <div className="text-lg font-semibold text-gray-950">“{k.keyword}”</div>
+              <dl className="mt-2 grid grid-cols-3 gap-2">
+                {RANK_COLS.map((c) => (
+                  <div key={c.key} className="min-w-0">
+                    <dt className="text-sm leading-5 text-gray-600">{c.short}</dt>
+                    <dd className="mt-0.5">{cell(k, c)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </li>
+          ))}
+        </ul>
+      </Card>
+      <p className="mt-4 text-base leading-7 text-gray-600">
+        We check once a week from a computer{city ? ` in ${city}` : ""}. Results on a phone, or for someone standing right next to your shop, can be a little different.
+      </p>
+
+      {sc && sc.top_queries.length > 0 && (
+        <div className="mt-8">
+          <h3 className="text-xl font-bold text-gray-950">What people actually searched</h3>
+          <p className="mt-2 max-w-3xl text-lg leading-8 text-gray-600">
+            Google’s own list of the searches where you showed up most, {fmtRange(sc.start, sc.end)}. “Average spot” is your usual place in the results.
+            {seen > 0 && ` ${seen} of the ${sc.tracked.length} searches above appeared in this data.`}
+          </p>
+          <Card className="mt-4 !p-0 overflow-hidden">
+            <table className="w-full table-fixed text-left text-lg">
+              <thead className="bg-gray-50 text-base text-gray-600">
+                <tr>
+                  <th className="px-4 py-3 font-semibold sm:px-6">Search</th>
+                  <th className="w-[5.5rem] px-2 py-3 text-right font-semibold sm:w-36">Times shown</th>
+                  <th className="w-[5.5rem] px-4 py-3 text-right font-semibold sm:w-36 sm:px-6">Average spot</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sc.top_queries.map((q) => (
+                  <tr key={q.query} className="border-t border-gray-100">
+                    <td className="break-words px-4 py-3 text-gray-950 sm:px-6">“{q.query}”</td>
+                    <td className="px-2 py-3 text-right tabular-nums">{n(q.impressions)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums sm:px-6">{Math.round(q.avg_position)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 // ---------------------------------------------------------------- page
 export default function ReportView({ snap }: { snap: Snapshot }) {
   const [key, setKey] = useState<PeriodKey>("28");
@@ -336,6 +461,8 @@ export default function ReportView({ snap }: { snap: Snapshot }) {
             )}
           </Section>
         )}
+
+        {snap.rankings && snap.rankings.keywords.length > 0 && <RankingsSection r={snap.rankings} />}
 
         <Section title="Your most-viewed pages" intro="The pages people looked at most on your website.">
           <Card className="!p-0 overflow-hidden">
