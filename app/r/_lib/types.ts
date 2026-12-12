@@ -63,6 +63,24 @@ export type Rankings = {
   } | null;
 };
 
+/** Written by a per-client social job (e.g. pt-meta-insights.py) into state/client-reports/social/<slug>.json. Any number may be null. */
+export type SocialPost = { date: string; type: string; title: string; url: string | null; views: number | null; reach: number | null; interactions: number | null };
+export type Social = {
+  captured_at: string;
+  instagram?: {
+    url: string;
+    followers: number | null;
+    last_28: { start: string; end: string; views: number | null; reach: number | null; profile_visits: number | null; link_taps: number | null };
+    posts: SocialPost[];
+  };
+  facebook?: {
+    url: string;
+    followers: number | null;
+    last_28: { start: string; end: string; views: number | null; reach: number | null; page_visits: number | null };
+    posts: SocialPost[];
+  };
+};
+
 export type Snapshot = {
   schema: number;
   generated_at: string;
@@ -78,6 +96,7 @@ export type Snapshot = {
   actions: { items: { status: string; item: string }[]; updated: string | null; stale: boolean; age_days?: number; note: string };
   rankings?: Rankings | null;
   health?: Health | null;
+  social?: Social | null;
   sources?: Record<string, SourceStatus>;
   notes?: string[];
 };

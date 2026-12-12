@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import type { Period, RankChange, Rankings, Snapshot } from "../_lib/types";
+import type { Period, RankChange, Rankings, Snapshot, Social, SocialPost } from "../_lib/types";
 import { HealthSection, SourcesSection } from "./InternalSections";
 
 const BAR = "#b45309"; // amber-700: one series, one color (4.9:1 on white)
@@ -328,6 +328,88 @@ function RankingsSection({ r }: { r: Rankings }) {
   );
 }
 
+// ---------------------------------------------------------------- Instagram and Facebook
+const num = (v: number | null | undefined) => (typeof v === "number" ? n(v) : "—");
+const POST_TYPE: Record<string, string> = { feed: "Post", reels: "Reel", reel: "Reel", photo: "Photo", story: "Story", post: "Post" };
+
+function PostList({ posts, facebook }: { posts: SocialPost[]; facebook?: boolean }) {
+  // Facebook reports 0 views for reels and new photos through its data feed even when people saw them; show "—" instead of a wrong 0.
+  const v = (x: number | null) => (facebook && !x ? null : x);
+  if (posts.length === 0) return <p className="p-6 text-lg text-gray-600">No posts in the last 14 days.</p>;
+  return (
+    <ul>
+      {posts.map((p) => (
+        <li key={`${p.date}-${p.url}`} className="flex items-start gap-4 border-t border-gray-100 px-4 py-3 first:border-t-0 sm:px-6">
+          <span className="min-w-0 flex-1">
+            <span className="block text-base text-gray-600">
+              {fmtDayLong(p.date)} · {POST_TYPE[p.type] ?? p.type}
+            </span>
+            {p.url ? (
+              <a href={p.url} target="_blank" rel="noopener noreferrer" className="block text-lg text-gray-950 underline decoration-gray-300 underline-offset-4 hover:decoration-amber-700">
+                {p.title || "Untitled post"}…
+              </a>
+            ) : (
+              <span className="block text-lg text-gray-950">{p.title || "Untitled post"}…</span>
+            )}
+          </span>
+          <span className="shrink-0 text-right text-lg font-semibold tabular-nums">
+            {num(v(p.views))} <span className="block text-base font-normal text-gray-600">views</span>
+          </span>
+          <span className="hidden w-24 shrink-0 text-right text-lg tabular-nums sm:block">
+            {num(v(p.reach))} <span className="block text-base text-gray-600">people</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SocialSection({ s }: { s: Social }) {
+  const ig = s.instagram, fb = s.facebook;
+  const span = ig?.last_28 ?? fb?.last_28;
+  const at = new Date(s.captured_at);
+  return (
+    <Section
+      title="Instagram and Facebook"
+      intro={`Your page numbers straight from Instagram and Facebook${span ? `, for ${fmtRange(span.start, span.end)}` : ""}. “People reached” counts each person once; “views” counts every time something was seen.`}
+    >
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        {ig && <Tile label="Instagram followers" value={num(ig.followers)} compare={false} />}
+        {ig && <Tile label="Instagram views" value={num(ig.last_28.views)} compare={false} note="posts, reels and stories" />}
+        {ig && <Tile label="Instagram people reached" value={num(ig.last_28.reach)} compare={false} />}
+        {ig && <Tile label="Instagram profile visits" value={num(ig.last_28.profile_visits)} compare={false} note={ig.last_28.link_taps != null ? `${n(ig.last_28.link_taps)} tapped your website link` : undefined} />}
+        {fb && <Tile label="Facebook followers" value={num(fb.followers)} compare={false} />}
+        {fb && <Tile label="Facebook views" value={num(fb.last_28.views)} compare={false} />}
+        {fb && <Tile label="Facebook people reached" value={num(fb.last_28.reach)} compare={false} />}
+        {fb && <Tile label="Facebook page visits" value={num(fb.last_28.page_visits)} compare={false} />}
+      </div>
+      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {ig && (
+          <div>
+            <h3 className="text-xl font-bold text-gray-950">Recent Instagram posts</h3>
+            <Card className="mt-3 !p-0 overflow-hidden">
+              <PostList posts={ig.posts} />
+            </Card>
+          </div>
+        )}
+        {fb && (
+          <div>
+            <h3 className="text-xl font-bold text-gray-950">Recent Facebook posts</h3>
+            <Card className="mt-3 !p-0 overflow-hidden">
+              <PostList posts={fb.posts} facebook />
+            </Card>
+          </div>
+        )}
+      </div>
+      <p className="mt-4 text-base leading-7 text-gray-600">
+        Posts from the last 14 days, with numbers so far. Facebook does not share view counts for reels and some new photos through its data feed, so
+        those show “—”. Last read{" "}
+        {at.toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.
+      </p>
+    </Section>
+  );
+}
+
 // ---------------------------------------------------------------- page
 /**
  * internal = Aaron's view from the all-sites overview: adds data sources (what is missing and why) and site health,
@@ -494,6 +576,8 @@ export default function ReportView({ snap, internal = false, backHref }: { snap:
 
         {snap.rankings && snap.rankings.keywords.length > 0 && <RankingsSection r={snap.rankings} />}
 
+        {snap.social && (snap.social.instagram || snap.social.facebook) && <SocialSection s={snap.social} />}
+
         {a && (
         <Section title="Your most-viewed pages" intro="The pages people looked at most on your website.">
           <Card className="!p-0 overflow-hidden">
@@ -572,7 +656,7 @@ export default function ReportView({ snap, internal = false, backHref }: { snap:
             {generated.toLocaleString("en-US", { timeZone: snap.timezone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.
           </p>
           <p className="mt-2">
-            Numbers come from Google Analytics and Google Search Console. Small numbers can swing a lot from one period to the next, so look at the
+            Numbers come from Google Analytics and Google Search Console{snap.social ? ", plus Instagram and Facebook" : ""}. Small numbers can swing a lot from one period to the next, so look at the
             longer views for the bigger picture. Questions? Just reply to your weekly report email.
           </p>
           <p className="mt-4 text-sm text-gray-500">Prepared by BuildKind Tech · Private link — please don’t share it publicly.</p>
