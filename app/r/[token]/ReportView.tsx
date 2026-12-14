@@ -332,9 +332,7 @@ function RankingsSection({ r }: { r: Rankings }) {
 const num = (v: number | null | undefined) => (typeof v === "number" ? n(v) : "—");
 const POST_TYPE: Record<string, string> = { feed: "Post", reels: "Reel", reel: "Reel", photo: "Photo", story: "Story", post: "Post" };
 
-function PostList({ posts, facebook }: { posts: SocialPost[]; facebook?: boolean }) {
-  // Facebook reports 0 views for reels and new photos through its data feed even when people saw them; show "—" instead of a wrong 0.
-  const v = (x: number | null) => (facebook && !x ? null : x);
+function PostList({ posts }: { posts: SocialPost[] }) {
   if (posts.length === 0) return <p className="p-6 text-lg text-gray-600">No posts in the last 14 days.</p>;
   return (
     <ul>
@@ -353,10 +351,10 @@ function PostList({ posts, facebook }: { posts: SocialPost[]; facebook?: boolean
             )}
           </span>
           <span className="shrink-0 text-right text-lg font-semibold tabular-nums">
-            {num(v(p.views))} <span className="block text-base font-normal text-gray-600">views</span>
+            {num(p.views)} <span className="block text-base font-normal text-gray-600">views</span>
           </span>
           <span className="hidden w-24 shrink-0 text-right text-lg tabular-nums sm:block">
-            {num(v(p.reach))} <span className="block text-base text-gray-600">people</span>
+            {num(p.reach)} <span className="block text-base text-gray-600">people</span>
           </span>
         </li>
       ))}
@@ -396,14 +394,13 @@ function SocialSection({ s }: { s: Social }) {
           <div>
             <h3 className="text-xl font-bold text-gray-950">Recent Facebook posts</h3>
             <Card className="mt-3 !p-0 overflow-hidden">
-              <PostList posts={fb.posts} facebook />
+              <PostList posts={fb.posts} />
             </Card>
           </div>
         )}
       </div>
       <p className="mt-4 text-base leading-7 text-gray-600">
-        Posts from the last 14 days, with numbers so far. Facebook does not share view counts for reels and some new photos through its data feed, so
-        those show “—”. Last read{" "}
+        Posts from the last 14 days, with numbers so far. “—” means that number is not available. Last read{" "}
         {at.toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.
       </p>
     </Section>
